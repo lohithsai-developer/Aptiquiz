@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
+  <defs>
+    <linearGradient id="aptiGrad" x1="6" y1="54" x2="58" y2="10" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A" />
+      <stop offset="50%" stop-color="#1D6FE8" />
+      <stop offset="100%" stop-color="#10B981" />
+    </linearGradient>
+  </defs>
+  <rect width="64" height="64" rx="14" fill="#F8FAFC" />
+  <!-- Stopwatch arc -->
+  <path d="M36 16a18 18 0 1 1-7 34.6" stroke="url(#aptiGrad)" stroke-width="4" stroke-linecap="round" />
+  <path d="M36 10v5M32 10h8M49 17l3-3" stroke="url(#aptiGrad)" stroke-width="3.5" stroke-linecap="round" />
+  <!-- A + Pi + Checkmark -->
+  <path d="M18 48L29 18l11 30" stroke="url(#aptiGrad)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" />
+  <path d="M24 35l5.5 5.5L46 23" stroke="url(#aptiGrad)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round" />
+</svg>
