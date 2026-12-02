@@ -19,6 +19,7 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [quizStatus, setQuizStatus] = useState<QuizStatusSnapshot>({
     currentQuestion: 1,
+    score: 0,
     secondsLeft: 30,
     isAnswered: false,
   })
@@ -73,6 +74,7 @@ export function App() {
     setResults([])
     setQuizStatus({
       currentQuestion: 1,
+      score: 0,
       secondsLeft: config.timePerQuestion,
       isAnswered: false,
     })
@@ -89,6 +91,7 @@ export function App() {
     setResults([])
     setQuizStatus({
       currentQuestion: 1,
+      score: 0,
       secondsLeft: config.timePerQuestion,
       isAnswered: false,
     })
@@ -118,11 +121,16 @@ export function App() {
         isFullscreen={isFullscreen}
         onToggleFullscreen={toggleFullscreen}
         onGoHome={handleGoHome}
+        onEndPractice={() => {
+          void exitFullscreenIfNeeded()
+          setScreen('summary')
+        }}
         quizMeta={
           screen === 'quiz'
             ? {
                 currentQuestion: quizStatus.currentQuestion,
                 totalQuestions: questions.length,
+                score: quizStatus.score,
                 mode: config.mode,
                 secondsLeft: quizStatus.secondsLeft,
                 isAnswered: quizStatus.isAnswered,

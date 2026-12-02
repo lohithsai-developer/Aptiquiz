@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   CheckCircle2,
   XCircle,
-  SkipForward,
   ArrowLeft,
   ArrowRight,
   Lightbulb,
@@ -13,6 +12,7 @@ const OPTION_KEYS: OptionKey[] = ['A', 'B', 'C', 'D']
 
 export interface QuizStatusSnapshot {
   currentQuestion: number
+  score: number
   secondsLeft: number
   isAnswered: boolean
 }
@@ -31,32 +31,40 @@ export function QuizScreen({
   onComplete,
 }: QuizScreenProps) {
   const [currentIndex, setCurrentIndex] = useState(0)
+  const [draftSelection, setDraftSelection] = useState<OptionKey | null>(null)
+  const [revealedByIndex, setRevealedByIndex] = useState<boolean[]>(() =>
+    Array.from({ length: questions.length }, () => false)
+  )
   const [answersByIndex, setAnswersByIndex] = useState<(QuestionResult | null)[]>(() =>
     Array.from({ length: questions.length }, () => null)
   )
+  const [isRevisitingSkipped, setIsRevisitingSkipped] = useState(false)
   const [timeLeftMs, setTimeLeftMs] = useState(config.timePerQuestion * 1000)
 
   const currentQuestion = questions[currentIndex]
   const currentEntry = answersByIndex[currentIndex]
-  const selectedOption =
+  const isRevealed = revealedByIndex[currentIndex]
+  const submittedOption =
     currentEntry && (currentEntry.status === 'correct' || currentEntry.status === 'wrong')
       ? (currentEntry.selectedOption ?? null)
       : null
-  const isAnswered = selectedOption !== null
-  const isLastQuestion = currentIndex === questions.length - 1
+  const isLocked = submittedOption !== null || isRevealed
   const totalTimeMs = config.timePerQuestion * 1000
   const secondsLeft = Math.ceil(timeLeftMs / 1000)
+
+  const score = answersByIndex.filter((r) => r?.status === 'correct').length
 
   // Sync live status to the top navigation bar
   useEffect(() => {
     onStatusChange({
       currentQuestion: currentIndex + 1,
+      score,
       secondsLeft,
-      isAnswered,
+      isAnswered: isLocked,
     })
-  }, [currentIndex, secondsLeft, isAnswered, onStatusChange])
+  }, [currentIndex, score, secondsLeft, isLocked, onStatusChange])
 
-  // Keep a ref to latest answers so timeout callback never reads stale state
+  // Keep refs for timer callback
   const answersRef = useRef(answersByIndex)
   answersRef.current = answersByIndex
 
@@ -75,25 +83,39 @@ export function QuizScreen({
     [onComplete, questions]
   )
 
-  const recordAndAdvance = useCallback(
-    (entry: QuestionResult) => {
-      const updated = [...answersRef.current]
-      updated[currentIndex] = entry
-      setAnswersByIndex(updated)
-
-      if (isLastQuestion) {
-        finalizeQuiz(updated)
-      } else {
+  const goToNextOrRevisitSkipped = useCallback(
+    (updatedAnswers: (QuestionResult | null)[]) => {
+      // Standard forward pass
+      if (!isRevisitingSkipped && currentIndex < questions.length - 1) {
+        setDraftSelection(null)
         setTimeLeftMs(totalTimeMs)
         setCurrentIndex((idx) => idx + 1)
+        return
       }
+
+      // Check for any remaining skipped questions to revisit
+      const nextSkippedIdx = updatedAnswers.findIndex(
+        (entry, idx) =>
+          idx !== currentIndex && (entry?.status === 'skipped' || entry === null)
+      )
+
+      if (nextSkippedIdx !== -1) {
+        setIsRevisitingSkipped(true)
+        setDraftSelection(null)
+        setTimeLeftMs(totalTimeMs)
+        setCurrentIndex(nextSkippedIdx)
+        return
+      }
+
+      // All questions handled — go to Summary
+      finalizeQuiz(updatedAnswers)
     },
-    [currentIndex, finalizeQuiz, isLastQuestion, totalTimeMs]
+    [currentIndex, finalizeQuiz, isRevisitingSkipped, questions.length, totalTimeMs]
   )
 
-  // Countdown timer in Timed Mode (pauses when answered)
+  // Countdown timer in Timed Mode (pauses when submitted or Show Answer clicked)
   useEffect(() => {
-    if (config.mode !== 'timed' || isAnswered) return
+    if (config.mode !== 'timed' || isLocked) return
 
     const startTime = Date.now()
     const initialRemaining = timeLeftMs
@@ -105,140 +127,179 @@ export function QuizScreen({
 
       if (remaining <= 0) {
         window.clearInterval(interval)
-        recordAndAdvance({
+        const updated = [...answersRef.current]
+        updated[currentIndex] = {
           questionId: currentQuestion.id,
           status: 'timed_out',
-        })
+        }
+        setAnswersByIndex(updated)
+        goToNextOrRevisitSkipped(updated)
       }
     }, 100)
 
     return () => window.clearInterval(interval)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentIndex, isAnswered, config.mode])
+  }, [currentIndex, isLocked, config.mode])
 
-  const handleSelectOption = (option: OptionKey) => {
-    if (isAnswered) return
-    const isCorrect = option === currentQuestion.correctOption
+  const handleSelectRadio = (option: OptionKey) => {
+    if (isLocked) return
+    setDraftSelection(option)
+  }
+
+  const handleShowAnswer = () => {
+    if (isLocked) return
+    setRevealedByIndex((prev) => {
+      const next = [...prev]
+      next[currentIndex] = true
+      return next
+    })
     setAnswersByIndex((prev) => {
       const next = [...prev]
-      next[currentIndex] = {
-        questionId: currentQuestion.id,
-        status: isCorrect ? 'correct' : 'wrong',
-        selectedOption: option,
+      if (!next[currentIndex]) {
+        next[currentIndex] = {
+          questionId: currentQuestion.id,
+          status: 'skipped',
+        }
       }
       return next
     })
   }
 
+  const handleSubmit = () => {
+    if (isLocked || !draftSelection) return
+    const isCorrect = draftSelection === currentQuestion.correctOption
+    setAnswersByIndex((prev) => {
+      const next = [...prev]
+      next[currentIndex] = {
+        questionId: currentQuestion.id,
+        status: isCorrect ? 'correct' : 'wrong',
+        selectedOption: draftSelection,
+      }
+      return next
+    })
+  }
+
+  const handleSkip = () => {
+    if (isLocked) return
+    const updated = [...answersByIndex]
+    updated[currentIndex] = {
+      questionId: currentQuestion.id,
+      status: 'skipped',
+    }
+    setAnswersByIndex(updated)
+    goToNextOrRevisitSkipped(updated)
+  }
+
+  const handleNext = () => {
+    goToNextOrRevisitSkipped(answersByIndex)
+  }
+
   const handlePrevious = () => {
     if (currentIndex === 0) return
+    setDraftSelection(null)
     setTimeLeftMs(totalTimeMs)
     setCurrentIndex((idx) => idx - 1)
   }
 
-  const handleSkip = () => {
-    if (isAnswered) return
-    recordAndAdvance({
-      questionId: currentQuestion.id,
-      status: 'skipped',
-    })
-  }
-
-  const handleNext = () => {
-    if (isLastQuestion) {
-      finalizeQuiz(answersByIndex)
-    } else {
-      setTimeLeftMs(totalTimeMs)
-      setCurrentIndex((idx) => idx + 1)
-    }
-  }
-
   const timerPercent = config.mode === 'timed' ? Math.max(0, (timeLeftMs / totalTimeMs) * 100) : 100
-  const isTimerUrgent = config.mode === 'timed' && secondsLeft <= 5 && !isAnswered
+  const isTimerUrgent = config.mode === 'timed' && secondsLeft <= 5 && !isLocked
+
+  const remainingSkippedCount = answersByIndex.filter(
+    (entry) => entry?.status === 'skipped'
+  ).length
 
   return (
     <main className="mx-auto flex w-full max-w-4xl flex-1 flex-col justify-center px-4 py-6 sm:px-6 sm:py-10">
-      {/* Question Card */}
-      <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
-        {/* Timed Mode Countdown Bar integrated cleanly at top of Question Card */}
+      {/* Exam-Style Question Card */}
+      <section className="overflow-hidden rounded-lg border border-slate-200/90 bg-white shadow-md shadow-slate-200/60">
+        {/* Timed Mode Countdown Strip */}
         {config.mode === 'timed' && (
-          <div className="h-1.5 w-full bg-slate-100">
+          <div className="h-1 w-full bg-slate-100">
             <div
               className={`h-full transition-all duration-100 ease-linear ${
-                isTimerUrgent ? 'bg-red-500' : 'bg-emerald-500'
+                isTimerUrgent ? 'bg-red-500' : 'bg-[#0EA57A]'
               }`}
               style={{ width: `${timerPercent}%` }}
             />
           </div>
         )}
 
-        <div className="p-5 sm:p-8 md:p-10">
-          <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <span className="text-xs font-bold uppercase tracking-wider text-[#1D6FE8]">
-              Question {currentIndex + 1} of {questions.length}
-            </span>
-            {currentEntry?.status === 'skipped' && (
-              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
-                Previously Skipped
+        <div className="p-6 sm:p-9">
+          {/* Status Tag when revisiting skipped questions */}
+          {(isRevisitingSkipped || currentEntry?.status === 'skipped') && (
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <span className="rounded bg-amber-50 px-2.5 py-0.5 text-xs font-semibold text-amber-800 ring-1 ring-amber-200">
+                Skipped Question · Re-attempting ({remainingSkippedCount} left)
               </span>
-            )}
-            {currentEntry?.status === 'timed_out' && (
-              <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
-                Previously Timed Out
-              </span>
-            )}
-          </div>
+              <button
+                type="button"
+                onClick={() => finalizeQuiz(answersByIndex)}
+                className="text-xs font-semibold text-[#1D6FE8] hover:underline"
+              >
+                Finish & View Scoreboard
+              </button>
+            </div>
+          )}
 
-          <h2 className="text-lg font-bold leading-snug text-slate-900 sm:text-xl md:text-2xl">
+          {/* Question Text with bottom divider */}
+          <h2 className="border-b border-slate-200 pb-4 text-base font-medium leading-relaxed text-slate-900 sm:text-lg">
             {currentQuestion.question}
           </h2>
 
-          {/* Options Grid */}
-          <div className="mt-6 grid gap-3 sm:mt-7">
+          {/* Radio-style Options List */}
+          <div className="mt-5 space-y-2.5">
             {OPTION_KEYS.map((key) => {
               const optionText = currentQuestion.options[key]
-              const isSelected = selectedOption === key
+              const isSelectedDraft = !isLocked && draftSelection === key
+              const isSubmittedSelected = submittedOption === key
               const isCorrectOption = currentQuestion.correctOption === key
 
-              let cardStyle =
-                'border-slate-200 bg-white hover:border-[#1D6FE8] hover:bg-blue-50/40 text-slate-800 cursor-pointer'
-              let badgeStyle = 'bg-slate-100 text-slate-700 border-slate-200'
-              let feedbackBadge: React.ReactNode = null
+              let rowClasses =
+                'border-transparent hover:bg-slate-50 text-slate-800 cursor-pointer'
+              let radioOuter = 'border-slate-300 bg-white'
+              let radioInner = ''
+              let badge: React.ReactNode = null
 
-              if (isAnswered) {
-                if (isSelected && isCorrectOption) {
-                  cardStyle =
-                    'border-emerald-500 bg-emerald-50 text-emerald-950 ring-2 ring-emerald-500/20 cursor-default'
-                  badgeStyle = 'bg-emerald-600 text-white border-emerald-600'
-                  feedbackBadge = (
+              if (isSelectedDraft) {
+                rowClasses = 'border-blue-200 bg-blue-50/60 text-slate-900 cursor-pointer'
+                radioOuter = 'border-[#1D6FE8] bg-white'
+                radioInner = 'bg-[#1D6FE8]'
+              }
+
+              if (isLocked) {
+                if (isSubmittedSelected && isCorrectOption) {
+                  rowClasses = 'border-emerald-300 bg-emerald-50 text-emerald-950 cursor-default'
+                  radioOuter = 'border-emerald-600 bg-emerald-600'
+                  radioInner = 'bg-white'
+                  badge = (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-xs font-bold text-white">
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       Correct!
                     </span>
                   )
-                } else if (isSelected && !isCorrectOption) {
-                  cardStyle =
-                    'border-red-500 bg-red-50 text-red-950 ring-2 ring-red-500/20 cursor-default'
-                  badgeStyle = 'bg-red-600 text-white border-red-600'
-                  feedbackBadge = (
+                } else if (isSubmittedSelected && !isCorrectOption) {
+                  rowClasses = 'border-red-300 bg-red-50 text-red-950 cursor-default'
+                  radioOuter = 'border-red-600 bg-red-600'
+                  radioInner = 'bg-white'
+                  badge = (
                     <span className="inline-flex items-center gap-1 rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-bold text-white">
                       <XCircle className="h-3.5 w-3.5" />
                       Wrong!
                     </span>
                   )
                 } else if (isCorrectOption) {
-                  cardStyle =
-                    'border-emerald-500 bg-emerald-50/80 text-emerald-950 ring-1 ring-emerald-500/20 cursor-default'
-                  badgeStyle = 'bg-emerald-600 text-white border-emerald-600'
-                  feedbackBadge = (
+                  rowClasses = 'border-emerald-300 bg-emerald-50/70 text-emerald-950 cursor-default'
+                  radioOuter = 'border-emerald-600 bg-emerald-600'
+                  radioInner = 'bg-white'
+                  badge = (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
                       <CheckCircle2 className="h-3.5 w-3.5" />
                       Correct Answer
                     </span>
                   )
                 } else {
-                  cardStyle = 'border-slate-200 bg-slate-50/60 text-slate-400 cursor-default opacity-75'
-                  badgeStyle = 'bg-slate-100 text-slate-400 border-slate-200'
+                  rowClasses = 'border-transparent text-slate-400 cursor-default opacity-75'
+                  radioOuter = 'border-slate-200 bg-slate-50'
                 }
               }
 
@@ -246,29 +307,68 @@ export function QuizScreen({
                 <button
                   key={key}
                   type="button"
-                  disabled={isAnswered}
-                  onClick={() => handleSelectOption(key)}
-                  className={`group flex w-full items-center justify-between gap-3 rounded-xl border-2 p-3.5 text-left transition-all duration-200 sm:p-4 ${cardStyle}`}
+                  disabled={isLocked}
+                  onClick={() => handleSelectRadio(key)}
+                  className={`flex w-full items-center justify-between gap-3 rounded-lg border px-3 py-2.5 text-left transition-all duration-150 ${rowClasses}`}
                 >
                   <div className="flex items-center gap-3.5">
+                    {/* Radio Circle */}
                     <span
-                      className={`flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border text-sm font-extrabold transition-colors ${badgeStyle}`}
+                      className={`flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-full border-2 transition-colors ${radioOuter}`}
                     >
-                      {key}
+                      {radioInner && <span className={`h-2 w-2 rounded-full ${radioInner}`} />}
                     </span>
-                    <span className="text-sm font-medium sm:text-base">{optionText}</span>
+                    <span className="text-sm font-normal sm:text-base">{optionText}</span>
                   </div>
-                  {feedbackBadge && <div className="shrink-0">{feedbackBadge}</div>}
+                  {badge && <div className="shrink-0">{badge}</div>}
                 </button>
               )
             })}
           </div>
 
-          {/* Simple Explanation Box */}
-          {isAnswered && currentQuestion.explanation && (
-            <div className="animate-fade-slide-up mt-6 rounded-xl border border-indigo-200/80 bg-indigo-50/70 p-4 sm:p-5">
-              <div className="mb-1.5 flex items-center gap-2 text-sm font-bold text-indigo-900">
-                <Lightbulb className="h-4 w-4 text-indigo-600" />
+          {/* Centered Action Buttons: SHOW ANSWER & SUBMIT (or NEXT) */}
+          <div className="mt-8 flex flex-wrap items-center justify-center gap-3">
+            {!isLocked ? (
+              <>
+                <button
+                  type="button"
+                  onClick={handleShowAnswer}
+                  className="min-w-[140px] rounded border border-[#1D6FE8] bg-white px-5 py-2.5 text-xs font-bold uppercase tracking-wider text-[#1D6FE8] transition-colors hover:bg-blue-50"
+                >
+                  Show Answer
+                </button>
+                <button
+                  type="button"
+                  disabled={!draftSelection}
+                  onClick={handleSubmit}
+                  className="min-w-[140px] rounded bg-[#1D6FE8] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-xs transition-all hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  Submit
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={handleNext}
+                className="inline-flex min-w-[160px] items-center justify-center gap-2 rounded bg-[#1D6FE8] px-6 py-2.5 text-xs font-bold uppercase tracking-wider text-white shadow-xs transition-all hover:bg-blue-700"
+              >
+                <span>
+                  {!isRevisitingSkipped && currentIndex < questions.length - 1
+                    ? 'Next Question'
+                    : remainingSkippedCount > 0
+                      ? 'Next Skipped'
+                      : 'View Results'}
+                </span>
+                <ArrowRight className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+
+          {/* Simple Explanation Box (revealed after Submit or Show Answer) */}
+          {isLocked && currentQuestion.explanation && (
+            <div className="animate-fade-slide-up mt-6 rounded-lg border border-blue-200/80 bg-blue-50/60 p-4">
+              <div className="mb-1 flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-[#142540]">
+                <Lightbulb className="h-4 w-4 text-[#1D6FE8]" />
                 <span>Simple Explanation</span>
               </div>
               <p className="text-sm leading-relaxed text-slate-700">
@@ -277,36 +377,31 @@ export function QuizScreen({
             </div>
           )}
 
-          {/* Navigation Controls */}
-          <div className="mt-7 flex items-center justify-between gap-3 border-t border-slate-100 pt-5">
+          {/* Bottom Navigation Row: PREVIOUS on left, SKIP + helper note on right */}
+          <div className="mt-8 flex flex-col-reverse items-start justify-between gap-4 sm:flex-row sm:items-start">
             <button
               type="button"
               disabled={currentIndex === 0}
               onClick={handlePrevious}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
+              className="inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white px-4 py-2 text-xs font-bold uppercase tracking-wider text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900 disabled:cursor-not-allowed disabled:opacity-40"
             >
-              <ArrowLeft className="h-4 w-4" />
+              <ArrowLeft className="h-3.5 w-3.5" />
               <span>Previous</span>
             </button>
 
-            {!isAnswered ? (
-              <button
-                type="button"
-                onClick={handleSkip}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-600 transition-colors hover:bg-slate-50 hover:text-slate-900"
-              >
-                <SkipForward className="h-4 w-4" />
-                <span>{isLastQuestion ? 'Skip & Finish' : 'Skip'}</span>
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={handleNext}
-                className="inline-flex items-center gap-2 rounded-xl bg-gradient-to-r from-[#1E2B6F] via-[#1D6FE8] to-[#0EA57A] px-5 py-2.5 text-sm font-bold text-white shadow-sm shadow-blue-600/20 transition-all hover:brightness-110 active:scale-[0.98]"
-              >
-                <span>{isLastQuestion ? 'View Results' : 'Next'}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
+            {!isLocked && (
+              <div className="flex w-full flex-col items-end sm:w-auto">
+                <button
+                  type="button"
+                  onClick={handleSkip}
+                  className="min-w-[160px] rounded border border-[#1D6FE8] bg-white px-6 py-2 text-xs font-bold uppercase tracking-wider text-[#1D6FE8] transition-colors hover:bg-blue-50"
+                >
+                  Skip
+                </button>
+                <p className="mt-1.5 text-right text-[11px] text-slate-500">
+                  If you skip, you can attempt this question again after finishing all questions
+                </p>
+              </div>
             )}
           </div>
         </div>
